@@ -9,8 +9,13 @@ concurrency:
   group: deploy
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +47,29 @@ jobs:
       - name: Compress
         run: tar -czf site.tar.gz -C public .
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site.tar.gz
+          retention-days: 1
+
+      - name: Build site for GitHub Pages
+        run: |
+          pnpm exec hexo clean --config _config.yml,_config.pages.yml
+          pnpm exec hexo generate --config _config.yml,_config.pages.yml
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public_pages
+
+  deploy-host:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+
       - name: Set up SSH
         run: |
           mkdir -p ~/.ssh
@@ -70,4 +98,15 @@ jobs:
             cp -a "$STAGE"/. "$TARGET"/
             rm -rf "$STAGE" ~/site.tar.gz
             echo "Deployed to $TARGET"
+            ls -la "$TARGET" | head -20
           EOF
+
+  deploy-pages:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

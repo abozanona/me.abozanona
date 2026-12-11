@@ -1,0 +1,4 @@
+# Overrides used only for the GitHub Pages build (see .github/workflows/deploy.yml)
+url: https://abozanona.github.io
+root: /
+public_dir: public_pages
