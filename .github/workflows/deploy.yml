@@ -1,0 +1,73 @@
+name: Deploy blog
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            themes/sagiri/pnpm-lock.yaml
+
+      - name: Build theme
+        working-directory: themes/sagiri
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Build site
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run clean
+          pnpm run build
+
+      - name: Compress
+        run: tar -czf site.tar.gz -C public .
+
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ secrets.SSH_PORT || 22 }}" "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload and replace files
+        env:
+          HOST: ${{ secrets.SSH_HOST }}
+          USER: ${{ secrets.SSH_USER }}
+          PORT: ${{ secrets.SSH_PORT || 22 }}
+          TARGET: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          SSH="ssh -i ~/.ssh/id_deploy -p $PORT"
+          scp -i ~/.ssh/id_deploy -P "$PORT" site.tar.gz "$USER@$HOST:~/site.tar.gz"
+          $SSH "$USER@$HOST" bash -s -- "$TARGET" <<'EOF'
+            set -euo pipefail
+            TARGET="$1"
+            [ -n "$TARGET" ] && [ "$TARGET" != "/" ] || { echo "Bad DEPLOY_PATH"; exit 1; }
+            STAGE="$(mktemp -d ~/deploy.XXXXXX)"
+            tar -xzf ~/site.tar.gz -C "$STAGE"
+            mkdir -p "$TARGET"
+            # Replace contents but keep .htaccess / .well-known if they exist on the server
+            find "$TARGET" -mindepth 1 -maxdepth 1 ! -name '.htaccess' ! -name '.well-known' -exec rm -rf {} +
+            cp -a "$STAGE"/. "$TARGET"/
+            rm -rf "$STAGE" ~/site.tar.gz
+            echo "Deployed to $TARGET"
+          EOF
